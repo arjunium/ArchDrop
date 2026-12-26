@@ -11,10 +11,17 @@
 
 <p align="center">
   <a href="https://github.com/arjunium/ArchDrop/releases/latest/download/ArchDrop-Setup-x64.exe"><strong>Download for Windows x64</strong></a>
+  · <a href="https://github.com/arjunium/ArchDrop/releases/download/v1.0.3-android/ArchDrop-1.0.3.apk"><strong>Download for Android</strong></a>
   · <a href="https://github.com/arjunium/ArchDrop/releases">Release notes and checksums</a>
 </p>
 
 ## Install
+
+### Android
+
+Install `ArchDrop-1.0.3.apk` on Android 8.0 or later, allow local network access when prompted, and open the app. It shares files and text with archdrop for Windows and official LocalSend v2 apps on the same Wi-Fi. Signing-key backup and release instructions are in [android/RELEASE.md](android/RELEASE.md).
+
+### Windows
 
 Run `ArchDrop-Setup-x64.exe` on 64-bit Windows 10 (build 19041 or later) or Windows 11. The installer includes .NET and the Windows App SDK. It installs for the current user and adds a Start menu shortcut.
 
