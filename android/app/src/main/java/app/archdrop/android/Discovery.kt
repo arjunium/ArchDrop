@@ -43,7 +43,7 @@ data class DiscoveryState(
 
 private data class WifiLink(val network: Network, val address: Inet4Address)
 
-class Discovery(private val context: Context) {
+class Discovery(private val context: Context, private val receiver: Receiver) {
     val state = MutableStateFlow(DiscoveryState())
     private val refresh = MutableStateFlow(0)
     fun refresh() { refresh.update { it + 1 } }
@@ -107,7 +107,7 @@ class Discovery(private val context: Context) {
         }
         val local = Peer(Build.MODEL, identity.fingerprint, port, Build.MODEL, "mobile")
         val registration = Registration(identity, local)
-        val server = registration.server(ip) { remote, peer ->
+        val server = registration.server(ip, receiver) { remote, peer ->
             Log.d("ArchDrop", "Received HTTPS registration")
             found(remote, peer)
         }
@@ -127,6 +127,7 @@ class Discovery(private val context: Context) {
             }
         } finally {
             lock.release()
+            receiver.transfer.value?.let { receiver.stop(it.id, "Network disconnected.") }
             server.stop(0, 1000)
         }
     }

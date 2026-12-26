@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -20,6 +21,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.saveable.rememberSaveable
+import android.text.format.Formatter
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -45,27 +49,35 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val discovery = Discovery(applicationContext)
+        val app = application as ArchDrop
+        val discovery = app.discovery
         allowed.value = canDiscover()
         if (!allowed.value && savedInstanceState == null && Build.VERSION.SDK_INT >= 37) {
             request.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
         }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                allowed.collectLatest { if (it) discovery.run() }
+                try {
+                    allowed.collectLatest { app.visible.value = it }
+                } finally {
+                    app.visible.value = false
+                }
             }
         }
         setContent {
             val enabled by allowed.collectAsState()
             val state by discovery.state.collectAsState()
+            val transfer by app.receiver.transfer.collectAsState()
+            val message by app.receiver.message.collectAsState()
             val colors = if (isSystemInDarkTheme()) darkColorScheme(primary = Color(0xff78f2ca))
                 else lightColorScheme(primary = Color(0xff174f51))
             MaterialTheme(colorScheme = colors) {
                 Surface(Modifier.fillMaxSize()) {
-                    DiscoveryScreen(enabled, state) {
+                    DiscoveryScreen(enabled, state, message, transfer == null) {
                         if (enabled) discovery.refresh()
                         else startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$packageName".toUri()))
                     }
+                    transfer?.let { key(it.id) { ReceiveDialog(it, app.receiver) } }
                 }
             }
         }
@@ -73,7 +85,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun DiscoveryScreen(enabled: Boolean, state: DiscoveryState, action: () -> Unit) {
+private fun DiscoveryScreen(enabled: Boolean, state: DiscoveryState, message: String?, idle: Boolean, action: () -> Unit) {
     LazyColumn(
         modifier = Modifier.safeDrawingPadding(),
         contentPadding = PaddingValues(24.dp),
@@ -91,10 +103,13 @@ private fun DiscoveryScreen(enabled: Boolean, state: DiscoveryState, action: () 
                 }
             }
         }
+        if (message != null) item {
+            Text(message, color = MaterialTheme.colorScheme.primary)
+        }
         item {
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 Text("Nearby devices", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                TextButton(onClick = action) { Text(if (enabled) "Refresh" else "Settings") }
+                TextButton(onClick = action, enabled = idle) { Text(if (enabled) "Refresh" else "Settings") }
             }
         }
         if (enabled && state.peers.isEmpty()) {
@@ -109,4 +124,62 @@ private fun DiscoveryScreen(enabled: Boolean, state: DiscoveryState, action: () 
             }
         }
     }
+}
+
+@Composable
+private fun ReceiveDialog(transfer: Transfer, receiver: Receiver) {
+    val context = LocalContext.current
+    val offer = transfer.offer
+    val files = remember(offer) { offer.files.values.toList() }
+    val total = remember(offer) { offer.total }
+    var starting by rememberSaveable { mutableStateOf(false) }
+    fun start(folder: android.net.Uri?) {
+        try {
+            context.startForegroundService(Intent(context, ReceiveService::class.java)
+                .setData(folder).putExtra("id", transfer.id))
+        } catch (_: RuntimeException) {
+            receiver.stop(transfer.id, "Unable to start the transfer.")
+        }
+    }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
+        if (it == null) starting = false else start(it)
+    }
+    val cancel = {
+        receiver.stop(transfer.id, if (transfer.accepted) "Transfer cancelled." else "Request declined.")
+        Unit
+    }
+    AlertDialog(
+        onDismissRequest = { if (!transfer.accepted) cancel() },
+        title = { Text(if (transfer.accepted) "Receiving files" else "Receive ${files.size} file${if (files.size == 1) "" else "s"}?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("${offer.info.alias} · ${transfer.ip}", style = MaterialTheme.typography.titleMedium)
+                if (transfer.accepted) {
+                    val progress = if (total == 0L) 0f else transfer.received.toFloat() / total
+                    LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                    Text("${Formatter.formatFileSize(context, transfer.received)} of ${Formatter.formatFileSize(context, total)}")
+                    Text("${transfer.completed} of ${files.size} saved")
+                } else {
+                    Text("Total: ${Formatter.formatFileSize(context, total)}")
+                    LazyColumn(Modifier.heightIn(max = 220.dp)) {
+                        items(files) {
+                            Text(it.fileName)
+                            Text(Formatter.formatFileSize(context, it.size), style = MaterialTheme.typography.bodySmall)
+                            Spacer(Modifier.height(8.dp))
+                        }
+                    }
+                    Text(if (Build.VERSION.SDK_INT >= 29) "Save to Downloads/ArchDrop" else "Choose a folder after accepting.")
+                }
+            }
+        },
+        confirmButton = {
+            if (!transfer.accepted) Button(enabled = !starting, onClick = {
+                starting = true
+                if (Build.VERSION.SDK_INT >= 29) start(null) else picker.launch(null)
+            }) { Text("Accept") }
+        },
+        dismissButton = {
+            TextButton(onClick = cancel) { Text(if (transfer.accepted) "Cancel" else "Reject") }
+        },
+    )
 }

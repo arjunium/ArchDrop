@@ -27,18 +27,19 @@ class Registration(private val identity: Identity, private val local: Peer) {
         init(identity.store, charArrayOf())
     }.keyManagers
 
-    fun server(ip: String, found: (String, Peer) -> Unit) = embeddedServer(Netty, configure = {
+    fun server(ip: String, receiver: Receiver? = null, found: (String, Peer) -> Unit) = embeddedServer(Netty, configure = {
         connectionGroupSize = 1
         workerGroupSize = 2
         callGroupSize = 2
         enableHttp2 = false
-        requestReadTimeoutSeconds = 10
+        requestReadTimeoutSeconds = 120
         sslConnector(identity.store, "archdrop", { charArrayOf() }, { charArrayOf() }) {
             host = ip
             port = local.port
         }
     }) {
         routing {
+            receiver?.routes(this)
             post(REGISTER) {
                 val bytes = call.receiveChannel().readRemaining(MAX_MESSAGE + 1L).readByteArray()
                 val peer = if (bytes.size <= MAX_MESSAGE) Peer.parse(bytes.decodeToString(), local.fingerprint) else null
@@ -53,10 +54,10 @@ class Registration(private val identity: Identity, private val local: Peer) {
         }
     }
 
-    fun reply(ip: String, peer: Peer): Boolean {
+    internal fun client(ip: String, peer: Peer): OkHttpClient {
         val trust = PeerTrust(peer.fingerprint)
         val ssl = SSLContext.getInstance("TLS").apply { init(keys, arrayOf(trust), null) }
-        val client = OkHttpClient.Builder()
+        return OkHttpClient.Builder()
             .proxy(Proxy.NO_PROXY)
             .followRedirects(false)
             .callTimeout(3, TimeUnit.SECONDS)
@@ -66,6 +67,10 @@ class Registration(private val identity: Identity, private val local: Peer) {
                 host == ip && peer.fingerprint.equals(leaf?.fingerprint(), ignoreCase = true)
             }
             .build()
+    }
+
+    fun reply(ip: String, peer: Peer): Boolean {
+        val client = client(ip, peer)
         val request = Request.Builder().url("https://$ip:${peer.port}$REGISTER")
             .header("Connection", "close")
             .post(local.json().toRequestBody("application/json".toMediaType())).build()
