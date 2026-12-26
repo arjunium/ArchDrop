@@ -6,17 +6,22 @@ import kotlinx.coroutines.flow.*
 
 class ArchDrop : Application() {
     val visible = MutableStateFlow(false)
+    val background = MutableStateFlow(false)
+    val preferences by lazy { Preferences(this) }
     val outgoing by lazy { Outgoing(this) }
-    val receiver = Receiver { visible.value && outgoing.progress.value == null }
+    val receiver = Receiver({ preferences.options.value.pinHash }) {
+        (visible.value || background.value) && outgoing.progress.value == null
+    }
     val discovery by lazy { Discovery(this, receiver) }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     override fun onCreate() {
         super.onCreate()
         scope.launch {
             // Keep the same HTTPS listener through rotation, the folder picker and active uploads.
-            combine(visible, receiver.transfer, outgoing.progress) { shown, transfer, send ->
-                shown || transfer != null || send != null
+            combine(visible, background, receiver.transfer, outgoing.progress) { shown, listening, transfer, send ->
+                shown || listening || transfer != null || send != null
             }
                 .distinctUntilChanged()
                 .transformLatest { running ->

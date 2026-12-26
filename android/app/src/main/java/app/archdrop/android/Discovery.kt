@@ -44,7 +44,7 @@ data class DiscoveryState(
 
 private data class WifiLink(val network: Network, val address: Inet4Address)
 
-class Discovery(private val context: Context, private val receiver: Receiver) {
+class Discovery(private val context: ArchDrop, private val receiver: Receiver) {
     val state = MutableStateFlow(DiscoveryState())
     private val refresh = MutableStateFlow(0)
     fun refresh() { refresh.update { it + 1 } }
@@ -100,13 +100,14 @@ class Discovery(private val context: Context, private val receiver: Receiver) {
         val ip = link.address.hostAddress!!
         val adapter = NetworkInterface.getByInetAddress(link.address) ?: error("Wi-Fi disconnected")
         val identity = Identity.load(context)
+        val settings = context.preferences.options.value
         // Another LocalSend-compatible app may already own the default TCP port.
         val port = try {
-            ServerSocket(PORT, 1, link.address).use { it.localPort }
+            ServerSocket(settings.port, 1, link.address).use { it.localPort }
         } catch (_: BindException) {
             ServerSocket(0, 1, link.address).use { it.localPort }
         }
-        val local = Peer(Build.MODEL, identity.fingerprint, port, Build.MODEL, "mobile")
+        val local = Peer(settings.alias, identity.fingerprint, port, Build.MODEL, "mobile")
         val registration = Registration(identity, local)
         val server = registration.server(ip, receiver) { remote, peer ->
             Log.d("ArchDrop", "Received HTTPS registration")
@@ -118,10 +119,10 @@ class Discovery(private val context: Context, private val receiver: Receiver) {
             server.start(wait = false)
             MulticastSocket(null).use { socket ->
                 socket.reuseAddress = true
-                socket.bind(InetSocketAddress(PORT))
+                socket.bind(InetSocketAddress(settings.port))
                 socket.networkInterface = adapter
                 socket.soTimeout = 500
-                val group = InetSocketAddress("224.0.0.167", PORT)
+                val group = InetSocketAddress("224.0.0.167", settings.port)
                 socket.joinGroup(group, adapter)
                 state.value = DiscoveryState("$ip:$port", local = local)
                 listen(socket, group, local, registration)

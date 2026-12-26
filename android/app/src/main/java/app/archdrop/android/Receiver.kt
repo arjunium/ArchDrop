@@ -8,7 +8,7 @@ import io.ktor.server.response.respondText
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.post
 import io.ktor.utils.io.ByteReadChannel
-import io.ktor.utils.io.readRemaining
+import io.ktor.utils.io.readBuffer
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -38,7 +38,11 @@ private class Session(val transfer: Transfer) {
     var lastActivity = System.nanoTime()
 }
 
-class Receiver(private val canPrompt: () -> Boolean = { true }) {
+class Receiver(
+    private val pinHash: () -> String? = { null },
+    private val canPrompt: () -> Boolean = { true },
+) {
+    private val pins = PinGate()
     private var session: Session? = null
     private val current = MutableStateFlow<Transfer?>(null)
     val transfer = current.asStateFlow()
@@ -83,7 +87,12 @@ class Receiver(private val canPrompt: () -> Boolean = { true }) {
 
     fun routes(route: Route) = with(route) {
         post("$API/prepare-upload") {
-            val bytes = call.receiveChannel().readRemaining(MAX_METADATA + 1L).readByteArray()
+            val ip = call.request.local.remoteAddress
+            val expected = pinHash()
+            val supplied = call.request.queryParameters["pin"]
+            val status = withContext(Dispatchers.Default) { pins.check(ip, supplied, expected) }
+            if (status != 200) return@post call.respond(HttpStatusCode.fromValue(status))
+            val bytes = call.receiveChannel().readBuffer(MAX_METADATA + 1L).readByteArray()
             val offer = try {
                 require(bytes.size <= MAX_METADATA)
                 Offer.parse(bytes.decodeToString(throwOnInvalidSequence = true))
@@ -93,7 +102,8 @@ class Receiver(private val canPrompt: () -> Boolean = { true }) {
                 null
             }
             if (offer == null) return@post call.respond(HttpStatusCode.BadRequest)
-            val active = begin(call.request.local.remoteAddress, offer)
+            if (pinHash() != expected) return@post call.respond(HttpStatusCode.Unauthorized)
+            val active = begin(ip, offer)
                 ?: return@post call.respond(HttpStatusCode.Conflict)
             val id = active.transfer.id
             var delivered = false

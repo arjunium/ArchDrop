@@ -75,16 +75,24 @@ class MainActivity : ComponentActivity() {
             val state by discovery.state.collectAsState()
             val transfer by app.receiver.transfer.collectAsState()
             val sending by app.outgoing.progress.collectAsState()
+            val pinRequest by app.outgoing.pinRequest.collectAsState()
+            val options by app.preferences.options.collectAsState()
+            val background by app.background.collectAsState()
+            var settings by rememberSaveable { mutableStateOf(false) }
             val message by app.receiver.message.collectAsState()
-            val colors = if (isSystemInDarkTheme()) darkColorScheme(primary = Color(0xff78f2ca))
+            val dark = options.theme == "Dark" || (options.theme == "System" && isSystemInDarkTheme())
+            val colors = if (dark) darkColorScheme(primary = Color(0xff78f2ca))
                 else lightColorScheme(primary = Color(0xff174f51))
             MaterialTheme(colorScheme = colors) {
                 Surface(Modifier.fillMaxSize()) {
-                    DiscoveryScreen(enabled, state, message, transfer == null && sending == null, app.outgoing) {
+                    if (settings) SettingsScreen(app, enabled) { settings = false }
+                    else DiscoveryScreen(enabled, state, message, transfer == null && sending == null, app.outgoing,
+                        options.alias, background, { settings = true }) {
                         if (enabled) discovery.refresh()
                         else startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$packageName".toUri()))
                     }
-                    transfer?.let { key(it.id) { ReceiveDialog(it, app.receiver) } }
+                    if (enabled && transfer == null) pinRequest?.let { PinPrompt(app.outgoing, it, message) }
+                    transfer?.let { key(it.id) { ReceiveDialog(it, app.receiver, options.folder) } }
                     sending?.let { SendDialog(it) { app.outgoing.task?.sender?.cancel() } }
                 }
             }
@@ -94,7 +102,8 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun DiscoveryScreen(
-    enabled: Boolean, state: DiscoveryState, message: String?, idle: Boolean, outgoing: Outgoing, action: () -> Unit,
+    enabled: Boolean, state: DiscoveryState, message: String?, idle: Boolean, outgoing: Outgoing,
+    alias: String, background: Boolean, settings: () -> Unit, action: () -> Unit,
 ) {
     val files by outgoing.files.collectAsState()
     val loading by outgoing.loading.collectAsState()
@@ -134,12 +143,15 @@ private fun DiscoveryScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineLarge)
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Text(stringResource(R.string.app_name), Modifier.weight(1f), style = MaterialTheme.typography.headlineLarge)
+                TextButton(enabled = idle, onClick = settings) { Text("Settings") }
+            }
             Spacer(Modifier.height(24.dp))
             Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.primary) {
                 Column(Modifier.fillMaxWidth().padding(20.dp)) {
-                    Text("This phone", style = MaterialTheme.typography.labelLarge)
-                    Text(Build.MODEL, style = MaterialTheme.typography.headlineSmall)
+                    Text(if (background) "Background listening on" else "This phone", style = MaterialTheme.typography.labelLarge)
+                    Text(alias, style = MaterialTheme.typography.headlineSmall)
                     Spacer(Modifier.height(8.dp))
                     Text(if (enabled) state.status else "Allow local network access in Settings to find nearby devices.")
                 }
@@ -213,7 +225,7 @@ private fun SendDialog(progress: SendProgress, cancel: () -> Unit) {
 }
 
 @Composable
-private fun ReceiveDialog(transfer: Transfer, receiver: Receiver) {
+private fun ReceiveDialog(transfer: Transfer, receiver: Receiver, folder: String?) {
     val context = LocalContext.current
     val offer = transfer.offer
     val files = remember(offer) { offer.files.values.toList() }
@@ -254,14 +266,14 @@ private fun ReceiveDialog(transfer: Transfer, receiver: Receiver) {
                             Spacer(Modifier.height(8.dp))
                         }
                     }
-                    Text(if (Build.VERSION.SDK_INT >= 29) "Save to Downloads/ArchDrop" else "Choose a folder after accepting.")
+                    Text(if (Build.VERSION.SDK_INT >= 29 || folder != null) "Save to ${folderName(folder)}" else "Choose a folder after accepting.")
                 }
             }
         },
         confirmButton = {
             if (!transfer.accepted) Button(enabled = !starting, onClick = {
                 starting = true
-                if (Build.VERSION.SDK_INT >= 29) start(null) else picker.launch(null)
+                if (Build.VERSION.SDK_INT >= 29 || folder != null) start(folder?.toUri()) else picker.launch(null)
             }) { Text("Accept") }
         },
         dismissButton = {

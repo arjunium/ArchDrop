@@ -10,7 +10,7 @@ import io.ktor.server.response.respond
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
-import io.ktor.utils.io.readRemaining
+import io.ktor.utils.io.readBuffer
 import kotlinx.io.readByteArray
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -41,7 +41,7 @@ class Registration(private val identity: Identity, private val local: Peer) {
         routing {
             receiver?.routes(this)
             post(REGISTER) {
-                val bytes = call.receiveChannel().readRemaining(MAX_MESSAGE + 1L).readByteArray()
+                val bytes = call.receiveChannel().readBuffer(MAX_MESSAGE + 1L).readByteArray()
                 val peer = if (bytes.size <= MAX_MESSAGE) Peer.parse(bytes.decodeToString(), local.fingerprint) else null
                 if (peer == null) {
                     call.respond(HttpStatusCode.BadRequest)

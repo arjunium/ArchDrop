@@ -11,7 +11,8 @@ import javax.net.ssl.SSLException
 
 class SenderTest {
     @Test fun sendOverPinnedHttps() = runBlocking {
-        val receiving = Receiver()
+        val pin = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val receiving = Receiver(pinHash = pin::get)
         val identity = Identity(HeldCertificate.Builder().rsa2048().build())
         val local = Peer("Phone", identity.fingerprint, PORT, "Android", "mobile")
         val remote = Identity(HeldCertificate.Builder().rsa2048().build())
@@ -48,9 +49,17 @@ class SenderTest {
             assertTrue(rejected.await().exceptionOrNull() is SendFailure)
             assertEquals(0, opens)
 
+            pin.set(Pin.hash("012345"))
+            for (incorrect in listOf(null, "123456")) {
+                assertThrows(PinRequired::class.java) {
+                    Sender().send(identity, local, device, listOf(file), incorrect) {}
+                }
+                assertNull(receiving.transfer.value)
+                assertEquals(0, opens)
+            }
             var last = SendProgress("")
             val send = async(Dispatchers.IO) {
-                Sender().send(identity, local, device, listOf(file, empty)) { last = it }
+                Sender().send(identity, local, device, listOf(file, empty), "012345") { last = it }
             }
             val offer = pending()
             assertEquals(2, offer.offer.files.size)
@@ -62,6 +71,7 @@ class SenderTest {
             assertEquals(1, opens)
             assertEquals(data.size.toLong(), last.sent)
 
+            pin.set(null)
             val sender = Sender()
             val cancelled = async(Dispatchers.IO) {
                 runCatching {

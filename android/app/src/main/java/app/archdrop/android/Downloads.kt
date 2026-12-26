@@ -16,7 +16,7 @@ class Downloads(private val resolver: ContentResolver, private val tree: Uri?) :
         val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
             ?: "application/octet-stream"
         // Both insertion APIs allocate a new document, including when a name already exists.
-        val uri = if (Build.VERSION.SDK_INT >= 29) {
+        val uri = if (Build.VERSION.SDK_INT >= 29 && tree == null) {
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, name)
                 put(MediaStore.MediaColumns.MIME_TYPE, mime)
@@ -34,7 +34,7 @@ class Downloads(private val resolver: ContentResolver, private val tree: Uri?) :
             private var published = false
             override fun open(): OutputStream = checkNotNull(resolver.openOutputStream(uri))
             override fun publish() {
-                if (Build.VERSION.SDK_INT >= 29) {
+                if (Build.VERSION.SDK_INT >= 29 && tree == null) {
                     val values = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
                     check(resolver.update(uri, values, null, null) == 1)
                 }
@@ -42,7 +42,7 @@ class Downloads(private val resolver: ContentResolver, private val tree: Uri?) :
             }
             override fun close() {
                 if (published) return
-                if (Build.VERSION.SDK_INT >= 29) resolver.delete(uri, null, null)
+                if (Build.VERSION.SDK_INT >= 29 && tree == null) resolver.delete(uri, null, null)
                 else DocumentsContract.deleteDocument(resolver, uri)
             }
         }

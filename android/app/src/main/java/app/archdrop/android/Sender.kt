@@ -27,6 +27,7 @@ data class SourceFile(
 
 data class SendProgress(val label: String, val sent: Long = 0, val total: Long = 0)
 class SendFailure(message: String) : IOException(message)
+class PinRequired : IOException()
 
 class Sender {
     private val active = AtomicReference<Call?>()
@@ -48,7 +49,7 @@ class Sender {
             ensureRunning()
             return call.execute().use {
                 if (!it.isSuccessful) throw SendFailure(when (it.code) {
-                    401 -> "This device requires a PIN."
+                    401 -> throw PinRequired()
                     403 -> "Transfer declined or cancelled."
                     409 -> "The receiver is busy."
                     422 -> "Checksum mismatch."
@@ -64,6 +65,7 @@ class Sender {
 
     fun send(
         identity: Identity, local: Peer, device: Nearby, files: List<SourceFile>,
+        pin: String? = null,
         progress: (SendProgress) -> Unit,
     ): Int {
         require(files.size in 1..1000)
@@ -88,7 +90,10 @@ class Sender {
         val client = pinned.newBuilder().retryOnConnectionFailure(false)
             .callTimeout(0, TimeUnit.SECONDS).readTimeout(120, TimeUnit.SECONDS)
             .writeTimeout(120, TimeUnit.SECONDS).build()
-        val prepare = Request.Builder().url("$base/prepare-upload")
+        val prepareUrl = "$base/prepare-upload".toHttpUrl().newBuilder().apply {
+            if (pin != null) addQueryParameter("pin", pin)
+        }.build()
+        val prepare = Request.Builder().url(prepareUrl)
             .post(body.toRequestBody("application/json".toMediaType())).build()
         progress(SendProgress("Waiting for ${device.peer.alias} to accept…"))
         val reply = execute(client.newCall(prepare)) { response ->

@@ -9,7 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import java.util.UUID
 import javax.net.ssl.SSLException
 
-data class SendTask(val files: List<SourceFile>, val local: Peer, val device: Nearby) {
+class SendTask(val files: List<SourceFile>, val local: Peer, val device: Nearby, val pin: String?) {
     val id = UUID.randomUUID().toString()
     val sender = Sender()
 }
@@ -18,6 +18,7 @@ class Outgoing(private val app: ArchDrop) {
     val files = MutableStateFlow<List<SourceFile>>(emptyList())
     val loading = MutableStateFlow(false)
     val progress = MutableStateFlow<SendProgress?>(null)
+    val pinRequest = MutableStateFlow<Nearby?>(null)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var selection: Job? = null
     var task: SendTask? = null
@@ -85,20 +86,24 @@ class Outgoing(private val app: ArchDrop) {
     fun clear() {
         if (task != null) return
         selection?.cancel()
+        pinRequest.value = null
         files.value = emptyList()
         loading.value = false
         app.receiver.message.value = null
     }
 
-    fun start(device: Nearby, confirmed: List<SourceFile>) {
+    fun start(device: Nearby, confirmed: List<SourceFile>, pin: String? = null) {
         if (task != null || confirmed.isEmpty() || confirmed !== files.value || app.receiver.transfer.value != null) return
         val state = app.discovery.state.value
         val local = state.local
-        if (local == null || state.peers.none { it.ip == device.ip && it.peer == device.peer }) {
+        pinRequest.value = null
+        if (local == null || state.peers.none {
+                it.ip == device.ip && it.peer.fingerprint == device.peer.fingerprint && it.peer.port == device.peer.port
+            }) {
             app.receiver.message.value = "Device changed. Refresh and select it again."
             return
         }
-        val next = SendTask(confirmed, local, device)
+        val next = SendTask(confirmed, local, device, pin)
         task = next
         progress.value = SendProgress("Connecting…")
         app.receiver.message.value = null
@@ -112,7 +117,7 @@ class Outgoing(private val app: ArchDrop) {
     suspend fun run(current: SendTask) {
         try {
             val count = withContext(Dispatchers.IO) {
-                current.sender.send(Identity.load(app), current.local, current.device, current.files) {
+                current.sender.send(Identity.load(app), current.local, current.device, current.files, current.pin) {
                     progress.value = it
                 }
             }
@@ -121,6 +126,11 @@ class Outgoing(private val app: ArchDrop) {
                 else "Sent $count of ${current.files.size} to ${current.device.peer.alias}."
             finish(current, result)
         } catch (e: Exception) {
+            if (e is PinRequired && !current.sender.cancelled) {
+                finish(current, if (current.pin == null) "PIN required." else "Incorrect PIN.")
+                pinRequest.value = current.device
+                return
+            }
             finish(current, when {
                 current.sender.cancelled -> "Transfer cancelled."
                 e is SSLException -> "Secure connection failed. Refresh and verify the device."
