@@ -11,11 +11,22 @@ android {
     }
 
     defaultConfig {
-        applicationId = "app.archdrop.android"
+        applicationId = "app.archdrop"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 4
+        versionName = "1.0.3"
+    }
+
+    buildTypes {
+        debug {
+            applicationIdSuffix = ".android"
+            versionNameSuffix = "-debug"
+        }
+        release {
+            applicationIdSuffix = ".mobile"
+            isDebuggable = false
+        }
     }
 
     buildFeatures { compose = true }

@@ -7,6 +7,7 @@ using ArchDrop.Core.Transfers;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Server.Kestrel.Https;
+using Microsoft.Extensions.Logging;
 using Xunit;
 
 namespace ArchDrop.Core.Tests;
@@ -173,6 +174,64 @@ public sealed class ReceiverTests : IAsyncLifetime
             new Progress<TransferStatus>(), CancellationToken.None));
         Assert.Equal("test", await File.ReadAllTextAsync(Path.Combine(_folder, "client (1).txt")));
         await phone.StopAsync();
+    }
+
+    [Fact]
+    public async Task PinnedTextTransferRequiresPinAndConsentAndWritesNothing()
+    {
+        using var identity = DiscoveryTests.TestIdentity();
+        var sender = new Sender(identity, new AppSettings(_folder, "Studio", 53000));
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0,
+            endpoint => endpoint.UseHttps(_cert)));
+        await using var phone = builder.Build();
+        var prompts = new List<Offer>();
+        var receiver = new Receiver(_folder, (offer, _) =>
+        {
+            prompts.Add(offer);
+            return Task.FromResult(_accept);
+        }, AppSettings.HashPin("012345"));
+        string? received = null;
+        receiver.Progress += status => received = status.ReceivedText;
+        receiver.Map(phone);
+        await phone.StartAsync();
+        var target = Target with { Port = new Uri(phone.Urls.Single()).Port };
+        const string message = "Café ☕\nこんにちは";
+        Task<int> Send(string? pin) => sender.SendAsync(IPAddress.Loopback, target, [],
+            new Progress<TransferStatus>(), CancellationToken.None, pin, message);
+        async Task Expect(string? pin, HttpStatusCode status)
+        {
+            var ex = await Assert.ThrowsAsync<HttpRequestException>(() => Send(pin));
+            Assert.Equal(status, ex.StatusCode);
+        }
+        await Expect(null, HttpStatusCode.Unauthorized);
+        await Expect("111111", HttpStatusCode.Unauthorized);
+        Assert.Empty(prompts);
+        _accept = false;
+        await Expect("012345", HttpStatusCode.Forbidden);
+        Assert.Null(received);
+        _accept = true;
+        Assert.Equal(1, await Send("012345"));
+        Assert.Equal(message, received);
+        Assert.Equal(2, prompts.Count);
+        Assert.Equal(message, prompts.Last().Message);
+        Assert.Equal("Studio", prompts.Last().Alias);
+        for (var i = 0; i < 5; i++) await Expect("123456", HttpStatusCode.Unauthorized);
+        await Expect("012345", HttpStatusCode.TooManyRequests);
+        Assert.Equal(2, prompts.Count);
+        Assert.False(Directory.Exists(_folder));
+        await phone.StopAsync();
+    }
+
+    [Fact]
+    public async Task TextLimitUsesUtf8BytesBeforeConnecting()
+    {
+        using var identity = DiscoveryTests.TestIdentity();
+        await Assert.ThrowsAsync<InvalidDataException>(() => new Sender(identity).SendAsync(
+            IPAddress.Loopback, Target, [], new Progress<TransferStatus>(), CancellationToken.None,
+            text: new string('é', 9000)));
+        Assert.Equal(0, _prompts);
     }
 
     [Fact]

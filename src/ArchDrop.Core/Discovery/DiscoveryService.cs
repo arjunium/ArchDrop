@@ -18,6 +18,7 @@ public sealed class DiscoveryService : IAsyncDisposable
     private readonly object _sendLock = new();
     private readonly X509Certificate2 _certificate = Identity.Load();
     private readonly Device _local;
+    private readonly AppSettings? _settings;
     private readonly WebApplication _server;
     private Task? _listener;
 
@@ -25,10 +26,11 @@ public sealed class DiscoveryService : IAsyncDisposable
     public event Action<string>? Error;
     public Sender Sender { get; }
 
-    public DiscoveryService(Receiver receiver)
+    public DiscoveryService(Receiver receiver, AppSettings? settings = null)
     {
-        _local = Device.Desktop(_certificate.GetCertHashString(HashAlgorithmName.SHA256));
-        Sender = new Sender(_certificate);
+        _settings = settings;
+        _local = Device.Desktop(_certificate.GetCertHashString(HashAlgorithmName.SHA256), settings);
+        Sender = new Sender(_certificate, settings);
         _server = Registration.CreateServer(_local, _certificate,
             (ip, peer) => Found?.Invoke(ip, peer), IPAddress.Any);
         receiver.Map(_server);
@@ -63,6 +65,30 @@ public sealed class DiscoveryService : IAsyncDisposable
     }
 
     public void Announce() => Send(true);
+
+    public async Task<Device> FindAsync(IPAddress address, int port)
+    {
+        var bytes = address.GetAddressBytes();
+        if (address.AddressFamily != AddressFamily.InterNetwork || _interfaces.Contains(address) ||
+            !(bytes[0] == 10 || bytes[0] == 172 && bytes[1] is >= 16 and <= 31 ||
+              bytes[0] == 192 && bytes[1] == 168 || bytes[0] == 169 && bytes[1] == 254))
+            throw new ArgumentException("Enter another device’s private IPv4 address.");
+
+        var reply = new TaskCompletionSource<Device>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Match(IPAddress ip, Device peer)
+        {
+            if (address.Equals(ip) && peer.Port == port) reply.TrySetResult(peer);
+        }
+        Found += Match;
+        try
+        {
+            var announcement = JsonSerializer.SerializeToUtf8Bytes(_local with { Announce = true },
+                JsonSerializerOptions.Web);
+            lock (_sendLock) _udp.Send(announcement, new IPEndPoint(address, port));
+            return await reply.Task.WaitAsync(TimeSpan.FromSeconds(6), _stop.Token);
+        }
+        finally { Found -= Match; }
+    }
 
     private void Send(bool announce)
     {
@@ -101,7 +127,7 @@ public sealed class DiscoveryService : IAsyncDisposable
                 var address = packet.RemoteEndPoint.Address;
                 Found?.Invoke(address, peer);
                 if (peer.Announce == true &&
-                    !await Registration.ReplyAsync(_certificate, address, peer, token).ConfigureAwait(false))
+                    !await Registration.ReplyAsync(_certificate, address, peer, token, _settings).ConfigureAwait(false))
                     Send(false);
             }
         }

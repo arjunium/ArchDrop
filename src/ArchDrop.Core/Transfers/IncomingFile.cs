@@ -4,7 +4,8 @@ using System.Text.Json.Serialization;
 
 namespace ArchDrop.Core.Transfers;
 
-public sealed record IncomingFile(string Id, string FileName, [property: JsonRequired] long Size, string? Sha256 = null)
+public sealed record IncomingFile(string Id, string FileName, [property: JsonRequired] long Size,
+    string? Sha256 = null, string? FileType = null, string? Preview = null)
 {
     internal bool IsValid(string key) =>
         !string.IsNullOrWhiteSpace(key) && key == Id && Size >= 0 &&

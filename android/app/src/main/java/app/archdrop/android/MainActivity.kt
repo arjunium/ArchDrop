@@ -19,8 +19,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.saveable.rememberSaveable
 import android.text.format.Formatter
@@ -80,14 +78,14 @@ class MainActivity : ComponentActivity() {
             val background by app.background.collectAsState()
             var settings by rememberSaveable { mutableStateOf(false) }
             val message by app.receiver.message.collectAsState()
-            val dark = options.theme == "Dark" || (options.theme == "System" && isSystemInDarkTheme())
-            val colors = if (dark) darkColorScheme(primary = Color(0xff78f2ca))
-                else lightColorScheme(primary = Color(0xff174f51))
-            MaterialTheme(colorScheme = colors) {
+            var preview by rememberSaveable(settings) { mutableStateOf<String?>(null) }
+            val theme = preview ?: options.theme
+            val dark = theme == "Dark" || (theme == "System" && isSystemInDarkTheme())
+            ArchDropTheme(dark) {
                 Surface(Modifier.fillMaxSize()) {
-                    if (settings) SettingsScreen(app, enabled) { settings = false }
+                    if (settings) SettingsScreen(app, enabled, { preview = it }) { settings = false }
                     else DiscoveryScreen(enabled, state, message, transfer == null && sending == null, app.outgoing,
-                        options.alias, background, { settings = true }) {
+                        options, background, { settings = true }) {
                         if (enabled) discovery.refresh()
                         else startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$packageName".toUri()))
                     }
@@ -103,7 +101,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun DiscoveryScreen(
     enabled: Boolean, state: DiscoveryState, message: String?, idle: Boolean, outgoing: Outgoing,
-    alias: String, background: Boolean, settings: () -> Unit, action: () -> Unit,
+    options: Options, background: Boolean, settings: () -> Unit, action: () -> Unit,
 ) {
     val files by outgoing.files.collectAsState()
     val loading by outgoing.loading.collectAsState()
@@ -129,7 +127,7 @@ private fun DiscoveryScreen(
                 }
             },
             confirmButton = {
-                Button(enabled = idle && enabled, onClick = {
+                Button(shape = ControlShape, enabled = idle && enabled, onClick = {
                     target = null
                     outgoing.start(device, files)
                 }) { Text("Send") }
@@ -137,72 +135,9 @@ private fun DiscoveryScreen(
             dismissButton = { TextButton(onClick = { target = null }) { Text("Cancel") } },
         )
     }
-    LazyColumn(
-        modifier = Modifier.safeDrawingPadding(),
-        contentPadding = PaddingValues(24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item {
-            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                Text(stringResource(R.string.app_name), Modifier.weight(1f), style = MaterialTheme.typography.headlineLarge)
-                TextButton(enabled = idle, onClick = settings) { Text("Settings") }
-            }
-            Spacer(Modifier.height(24.dp))
-            Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.primary) {
-                Column(Modifier.fillMaxWidth().padding(20.dp)) {
-                    Text(if (background) "Background listening on" else "This phone", style = MaterialTheme.typography.labelLarge)
-                    Text(alias, style = MaterialTheme.typography.headlineSmall)
-                    Spacer(Modifier.height(8.dp))
-                    Text(if (enabled) state.status else "Allow local network access in Settings to find nearby devices.")
-                }
-            }
-        }
-        if (message != null) item {
-            Text(message, color = MaterialTheme.colorScheme.primary)
-        }
-        item {
-            if (files.isNotEmpty()) {
-                val summary = when {
-                    files.size > 1 -> "${files.size} files selected"
-                    files.first().preview != null -> "Shared text"
-                    else -> files.first().name
-                }
-                Text(summary, style = MaterialTheme.typography.titleMedium, maxLines = 2)
-                Text("Choose a device below to review and send.")
-            }
-            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                Button(
-                    onClick = { picker.launch(arrayOf("*/*")) },
-                    enabled = idle && !loading, modifier = Modifier.weight(1f),
-                ) { Text(if (loading) "Reading selection…" else if (files.isEmpty()) "Choose files" else "Change selection") }
-                if (files.isNotEmpty() || loading) {
-                    TextButton(enabled = idle, onClick = outgoing::clear) { Text("Clear") }
-                }
-            }
-        }
-        item {
-            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                Text("Nearby devices", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                TextButton(onClick = action, enabled = idle) { Text(if (enabled) "Refresh" else "Settings") }
-            }
-        }
-        if (enabled && state.peers.isEmpty()) {
-            item { Text("Open ArchDrop or LocalSend on another device on the same Wi-Fi.") }
-        }
-        if (enabled) items(state.peers, key = { it.peer.fingerprint }) { device ->
-            Card(Modifier.fillMaxWidth()) {
-                Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                    Text(device.peer.alias, style = MaterialTheme.typography.titleMedium)
-                    Text(device.ip, style = MaterialTheme.typography.bodyMedium)
-                    }
-                    if (files.isNotEmpty()) {
-                        FilledTonalButton(enabled = idle, onClick = { target = device }) { Text("Send") }
-                    }
-                }
-            }
-        }
-    }
+    HomeScreen(enabled, state, message, idle, options, background, files, loading,
+        settings = settings, refresh = action, choose = { picker.launch(arrayOf("*/*")) },
+        text = { outgoing.select(emptyList(), it) }, clear = outgoing::clear, send = { target = it })
 }
 
 @Composable
@@ -210,7 +145,7 @@ private fun SendDialog(progress: SendProgress, cancel: () -> Unit) {
     val context = LocalContext.current
     AlertDialog(
         onDismissRequest = {},
-        title = { Text("Send") },
+        title = { Text("Sending") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(progress.label)
@@ -271,7 +206,7 @@ private fun ReceiveDialog(transfer: Transfer, receiver: Receiver, folder: String
             }
         },
         confirmButton = {
-            if (!transfer.accepted) Button(enabled = !starting, onClick = {
+            if (!transfer.accepted) Button(shape = ControlShape, enabled = !starting, onClick = {
                 starting = true
                 if (Build.VERSION.SDK_INT >= 29 || folder != null) start(folder?.toUri()) else picker.launch(null)
             }) { Text("Accept") }

@@ -24,7 +24,7 @@ class SendService : Service() {
         val notification = Notification.Builder(this, "receive")
             .setSmallIcon(android.R.drawable.stat_sys_upload)
             .setContentTitle("Sending to ${task.device.peer.alias}")
-            .setContentText("Open ArchDrop for progress or to cancel.")
+            .setContentText("Open archdrop for progress or to cancel.")
             .setContentIntent(open).setOngoing(true).build()
         startForeground(2, notification)
         sender = task.sender

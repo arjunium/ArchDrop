@@ -9,10 +9,15 @@ using Microsoft.AspNetCore.Routing;
 
 namespace ArchDrop.Core.Transfers;
 
-public sealed record Offer(string Alias, IPAddress Address, IncomingFile[] Files, long Total);
-public sealed record TransferStatus(string Message, long Bytes, long Total, bool Active);
+public sealed record Offer(string Alias, IPAddress Address, IncomingFile[] Files, long Total)
+{
+    public string? Message => Files is [{ FileType: "text/plain", Preview: { } text, Sha256: null }]
+        && Total <= Sender.MaxTextBytes && System.Text.Encoding.UTF8.GetByteCount(text) == Total ? text : null;
+}
+public sealed record TransferStatus(string Message, long Bytes, long Total, bool Active, string? ReceivedText = null);
 
-public sealed class Receiver(string folder, Func<Offer, CancellationToken, Task<bool>> confirm)
+public sealed class Receiver(string folder, Func<Offer, CancellationToken, Task<bool>> confirm,
+    string? pinHash = null)
 {
     private sealed record Preparation(Device Info, Dictionary<string, IncomingFile> Files);
     private sealed class Session(Offer offer)
@@ -31,6 +36,8 @@ public sealed class Receiver(string folder, Func<Offer, CancellationToken, Task<
 
     private readonly object _gate = new();
     private Session? _current;
+    private readonly Dictionary<IPAddress, (long Until, int Attempts)> _attempts = [];
+    public bool Busy { get { lock (_gate) return _current != null; } }
     private static readonly TimeSpan Timeout = TimeSpan.FromMinutes(2);
     public event Action<TransferStatus>? Progress;
 
@@ -47,6 +54,22 @@ public sealed class Receiver(string folder, Func<Offer, CancellationToken, Task<
         if (context.Connection.RemoteIpAddress is not { } ip) return Results.BadRequest();
         var limit = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
         if (limit != null) limit.MaxRequestBodySize = 2 * 1024 * 1024;
+        if (pinHash != null)
+        {
+            var pin = context.Request.Query["pin"].ToString();
+            if (pin.Length == 0) return Results.Unauthorized();
+            lock (_attempts)
+            {
+                var now = Environment.TickCount64;
+                foreach (var key in _attempts.Where(p => p.Value.Until <= now).Select(p => p.Key).ToArray())
+                    _attempts.Remove(key);
+                if (!_attempts.TryGetValue(ip, out var entry)) entry = (now + 60000, 0);
+                if (entry.Attempts >= 5) return Results.StatusCode(429);
+                _attempts[ip] = (entry.Until, entry.Attempts + 1);
+            }
+            if (!AppSettings.MatchesPin(pin, pinHash)) return Results.Unauthorized();
+            lock (_attempts) _attempts.Remove(ip);
+        }
         Preparation? request;
         try
         {
@@ -85,6 +108,11 @@ public sealed class Receiver(string folder, Func<Offer, CancellationToken, Task<
             lock (_gate)
             {
                 if (_current != session) return Results.StatusCode(403);
+                if (session.Offer.Message is { } text)
+                {
+                    Finish(session, $"Received text from {alias}.", text);
+                    return Results.NoContent();
+                }
                 session.Accepted = true;
                 session.Stop.Token.Register(() => Finish(session, "Transfer timed out."));
                 session.Stop.CancelAfter(Timeout);
@@ -219,7 +247,7 @@ public sealed class Receiver(string folder, Func<Offer, CancellationToken, Task<
             if (_current != null) Finish(_current, "Transfer cancelled.");
     }
 
-    private void Finish(Session session, string message)
+    private void Finish(Session session, string message, string? text = null)
     {
         lock (_gate)
         {
@@ -227,7 +255,7 @@ public sealed class Receiver(string folder, Func<Offer, CancellationToken, Task<
             _current = null;
             session.Stop.Cancel();
             session.Stop.Dispose();
-            Progress?.Invoke(new(message, session.Bytes, session.Offer.Total, false));
+            Progress?.Invoke(new(message, session.Bytes, session.Offer.Total, false, text));
         }
     }
 }

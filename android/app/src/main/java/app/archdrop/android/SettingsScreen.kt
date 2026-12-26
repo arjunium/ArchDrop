@@ -10,6 +10,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.InputTransformation
@@ -37,7 +38,7 @@ fun folderName(folder: String?): String = folder?.toUri()?.lastPathSegment
 @Composable
 private fun PinField(pin: TextFieldState, label: String) {
     OutlinedSecureTextField(
-        state = pin, label = { Text(label) },
+        state = pin, label = { Text(label) }, shape = ControlShape,
         inputTransformation = InputTransformation {
             if (length > 6 || asCharSequence().any { it !in '0'..'9' }) revertAllChanges()
         },
@@ -61,7 +62,7 @@ fun PinPrompt(outgoing: Outgoing, device: Nearby, error: String?) {
             }
         },
         confirmButton = {
-            Button(enabled = Pin.valid(pin.text.toString()), onClick = {
+            Button(shape = ControlShape, enabled = Pin.valid(pin.text.toString()), onClick = {
                 outgoing.start(device, outgoing.files.value, pin.text.toString())
             }) { Text("Send") }
         },
@@ -70,7 +71,7 @@ fun PinPrompt(outgoing: Outgoing, device: Nearby, error: String?) {
 }
 
 @Composable
-fun SettingsScreen(app: ArchDrop, allowed: Boolean, close: () -> Unit) {
+fun SettingsScreen(app: ArchDrop, allowed: Boolean, preview: (String) -> Unit, close: () -> Unit) {
     val original by app.preferences.options.collectAsState()
     var alias by rememberSaveable { mutableStateOf(original.alias) }
     var port by rememberSaveable { mutableStateOf(original.port.toString()) }
@@ -87,11 +88,13 @@ fun SettingsScreen(app: ArchDrop, allowed: Boolean, close: () -> Unit) {
     val next = Options(alias.trim(), port.toIntOrNull() ?: 0, theme, folder, original.pinHash)
     val validPin = !protect || Pin.valid(pin.text.toString()) || (original.pinHash != null && pin.text.isEmpty())
     BackHandler { if (!busy) close() }
-    Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal = 20.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.widthIn(max = 720.dp)
+            .fillMaxWidth().padding(start = 6.dp, end = 18.dp, top = 10.dp, bottom = 8.dp)) {
+            IconButton(enabled = !busy, onClick = close) { Glyph(Symbol.Back, "Discard changes and go back", 23.dp) }
             Text("Settings", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
-            TextButton(enabled = !busy, onClick = close) { Text("Cancel") }
-            Button(enabled = next.valid && validPin && !busy, onClick = {
+            Button(shape = ControlShape, enabled = next.valid && validPin && !busy, onClick = {
                 busy = true
                 val newPin = pin.text.toString()
                 val enabled = protect
@@ -128,38 +131,64 @@ fun SettingsScreen(app: ArchDrop, allowed: Boolean, close: () -> Unit) {
             }) { Text(if (busy) "Saving…" else "Save") }
         }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            OutlinedTextField(alias, { if (it.length <= 64) alias = it }, label = { Text("Device name") },
-                singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(port, { if (it.length <= 5 && it.all(Char::isDigit)) port = it },
-                label = { Text("Network port") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                supportingText = { Text("1024–65535. Use 53317 for default LocalSend discovery.") })
-            Text("Download folder", style = MaterialTheme.typography.titleMedium)
-            Text(folderName(folder))
-            Row {
-                OutlinedButton(onClick = { picker.launch(folder?.toUri()) }) { Text("Choose folder") }
-                if (folder != null) TextButton(onClick = { folder = null }) { Text("Reset") }
+        Column(Modifier.widthIn(max = 720.dp).fillMaxWidth().verticalScroll(rememberScrollState())
+            .padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Panel {
+                SectionHeading(Symbol.Mobile, "This phone")
+                OutlinedTextField(alias, { if (it.length <= 64) alias = it }, label = { Text("Device name") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(), shape = ControlShape, isError = alias.isBlank())
+                OutlinedTextField(port, { if (it.length <= 5 && it.all(Char::isDigit)) port = it },
+                    label = { Text("Network port") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    shape = ControlShape, isError = next.port !in 1024..65535,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    supportingText = { Text(if (next.port !in 1024..65535) "Use a port from 1024 to 65535."
+                        else "Default: 53317. Use the same port on both devices.") })
             }
-            HorizontalDivider()
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Require PIN to receive", Modifier.weight(1f))
-                Switch(checked = protect, onCheckedChange = { protect = it; pin.clearText() })
-            }
-            if (protect) {
-                PinField(pin, if (original.pinHash == null) "Six-digit PIN" else "New PIN (blank keeps current)")
-                Text("You still approve each transfer.", style = MaterialTheme.typography.bodySmall)
-            }
-            Text("Theme", style = MaterialTheme.typography.titleMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("System", "Light", "Dark").forEach { mode ->
-                    FilterChip(theme == mode, { theme = mode }, { Text(mode) })
+            Panel {
+                SectionHeading(Symbol.Folder, "Download folder")
+                Text(folderName(folder), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(shape = ControlShape, colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.primary),
+                        onClick = { picker.launch(folder?.toUri()) }) { Text("Choose folder") }
+                    if (folder != null) TextButton(onClick = { folder = null }) { Text("Reset") }
+                }
+                HorizontalDivider(color = colors.outlineVariant)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Glyph(Symbol.Lock, tint = colors.primary)
+                    Text("Require PIN", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    Switch(checked = protect, onCheckedChange = { protect = it; pin.clearText() })
+                }
+                if (protect) {
+                    PinField(pin, if (original.pinHash == null) "Six-digit PIN" else "New PIN (blank keeps current)")
+                    Text("You still approve each transfer.", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 }
             }
-            HorizontalDivider()
-            BackgroundControl(app, allowed)
+            Panel {
+                SectionHeading(Symbol.Theme, "Appearance")
+                Row(Modifier.fillMaxWidth().background(colors.surfaceContainerLow, ControlShape).padding(4.dp)) {
+                    listOf("System", "Light", "Dark").forEach { mode ->
+                        val selected = theme == mode
+                        Surface(selected = selected, onClick = { theme = mode; preview(mode) }, modifier = Modifier.weight(1f),
+                            shape = ControlShape, color = if (selected) colors.primaryContainer else colors.surfaceContainerLow,
+                            contentColor = if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant) {
+                            Box(Modifier.heightIn(min = 44.dp), contentAlignment = Alignment.Center) {
+                                Text(mode, style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                    }
+                }
+            }
+            Panel { BackgroundControl(app, allowed) }
         }
+    }
+}
+
+@Composable
+private fun SectionHeading(symbol: Symbol, title: String) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Glyph(symbol, tint = MaterialTheme.colorScheme.primary)
+        Text(title, style = MaterialTheme.typography.titleMedium)
     }
 }
 
@@ -180,9 +209,11 @@ private fun BackgroundControl(app: ArchDrop, allowed: Boolean) {
     val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         if (it) start() else blocked = true
     }
-    Text("Background listening", style = MaterialTheme.typography.titleMedium)
-    Text("Stay discoverable on Wi-Fi and get a notification for incoming requests. This uses more battery.")
-    OutlinedButton(enabled = allowed || listening, onClick = {
+    SectionHeading(Symbol.Wifi, "Background listening")
+    Text("Stay visible on Wi-Fi and get notified about incoming requests. This uses more battery.",
+        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    OutlinedButton(shape = ControlShape, colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.primary),
+        enabled = allowed || listening, onClick = {
         when {
             listening -> context.stopService(Intent(context, BackgroundService::class.java))
             Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED ->
@@ -190,8 +221,8 @@ private fun BackgroundControl(app: ArchDrop, allowed: Boolean) {
             else -> start()
         }
     }) { Text(if (listening) "Stop listening" else "Start listening") }
-    Text("Takes effect immediately. Stops when you turn it off or Android ends the service.",
-        style = MaterialTheme.typography.bodySmall)
+    Text("Takes effect immediately. Android may stop the service.",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     if (blocked) {
         Text("Enable notifications to receive background requests.")
         TextButton(onClick = { context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)

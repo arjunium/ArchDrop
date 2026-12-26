@@ -29,8 +29,8 @@ class BackgroundService : Service() {
         manager.createNotificationChannel(NotificationChannel("discovery", "Background discovery", NotificationManager.IMPORTANCE_LOW))
         manager.createNotificationChannel(NotificationChannel("requests", "Incoming requests", NotificationManager.IMPORTANCE_HIGH))
         startForeground(3, Notification.Builder(this, "discovery")
-            .setContentTitle("ArchDrop is listening on Wi-Fi")
-            .setContentText("Tap to open ArchDrop. Transfers need your approval.")
+            .setContentTitle("archdrop is listening on Wi-Fi")
+            .setContentText("Tap to open archdrop. Transfers need your approval.")
             .setSmallIcon(R.drawable.ic_archdrop).setContentIntent(open).setOngoing(true)
             .addAction(Notification.Action.Builder(null, "Stop listening", stop).build()).build())
         if (!manager.areNotificationsEnabled() ||
@@ -49,7 +49,7 @@ class BackgroundService : Service() {
                 else if (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
                     manager.notify(4, Notification.Builder(this@BackgroundService, "requests")
                         .setContentTitle("Incoming transfer")
-                        .setContentText("Open ArchDrop to review and accept or reject.")
+                        .setContentText("Open archdrop to review and accept or reject.")
                         .setSmallIcon(android.R.drawable.stat_sys_download)
                         .setVisibility(Notification.VISIBILITY_PRIVATE)
                         .setContentIntent(open).setAutoCancel(true).build())

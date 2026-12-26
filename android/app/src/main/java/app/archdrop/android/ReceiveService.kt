@@ -26,7 +26,7 @@ class ReceiveService : Service() {
         val notification = Notification.Builder(this, "receive")
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle("Receiving files")
-            .setContentText("Open ArchDrop for progress or to cancel.")
+            .setContentText("Open archdrop for progress or to cancel.")
             .setContentIntent(open).setOngoing(true).build()
         startForeground(1, notification)
         if (receiver.accept(id, Downloads(contentResolver, intent.data)) || receiver.transfer.value?.id == id) {

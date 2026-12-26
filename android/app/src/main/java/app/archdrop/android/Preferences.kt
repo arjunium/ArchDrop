@@ -1,7 +1,6 @@
 package app.archdrop.android
 
 import android.content.Context
-import android.os.Build
 import androidx.core.content.edit
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.security.MessageDigest
@@ -24,7 +23,7 @@ data class Options(
 class Preferences(context: Context) {
     private val prefs = context.getSharedPreferences("preferences", Context.MODE_PRIVATE)
     val options = MutableStateFlow(Options(
-        prefs.getString("alias", null) ?: Build.MODEL,
+        prefs.getString("alias", null) ?: "archdrop",
         prefs.getInt("port", PORT),
         prefs.getString("theme", null) ?: "System",
         prefs.getString("folder", null),

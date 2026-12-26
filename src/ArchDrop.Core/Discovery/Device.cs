@@ -6,8 +6,9 @@ public sealed record Device(string Alias, string Version, string Fingerprint,
     int Port, string Protocol, string? DeviceModel = null, string? DeviceType = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Announce = null)
 {
-    public static Device Desktop(string fingerprint) =>
-        new("ArchDrop", "2.2", fingerprint, 53317, "https", "Windows", "desktop");
+    public static Device Desktop(string fingerprint, AppSettings? settings = null) =>
+        new(settings?.Alias ?? "ArchDrop", "2.2", fingerprint, settings?.Port ?? 53317,
+            "https", "Windows", "desktop");
 
     internal bool IsPeer(string localFingerprint) =>
         !string.IsNullOrWhiteSpace(Alias) && Alias.Length <= 128 && !Alias.Any(char.IsControl)

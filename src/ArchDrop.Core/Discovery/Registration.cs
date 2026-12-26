@@ -60,9 +60,9 @@ public static class Registration
     }
 
     public static async Task<bool> ReplyAsync(X509Certificate2 identity, IPAddress address, Device peer,
-        CancellationToken token)
+        CancellationToken token, AppSettings? settings = null)
     {
-        var local = Device.Desktop(identity.GetCertHashString(HashAlgorithmName.SHA256));
+        var local = Device.Desktop(identity.GetCertHashString(HashAlgorithmName.SHA256), settings);
         if (!peer.IsPeer(local.Fingerprint) || peer.Announce != true) return false;
         using var client = CreateClient(address, peer, TimeSpan.FromSeconds(3), identity);
         try

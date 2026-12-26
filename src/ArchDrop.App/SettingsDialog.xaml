@@ -1,0 +1,47 @@
+<ContentDialog
+    x:Class="ArchDrop.App.SettingsDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Settings" RequestedTheme="Dark" Style="{StaticResource DarkDialog}"
+    PrimaryButtonText="Save changes" CloseButtonText="Cancel"
+    PrimaryButtonClick="ValidateSettings">
+    <ScrollViewer MaxHeight="450">
+        <StackPanel Spacing="14" Padding="0,0,12,4" MinWidth="348">
+            <TextBlock Text="THIS DEVICE" Foreground="{StaticResource Lavender}" CharacterSpacing="140" FontSize="11" FontWeight="SemiBold"/>
+            <Grid ColumnSpacing="12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="110"/>
+                </Grid.ColumnDefinitions>
+                <TextBox x:Name="AliasBox" Header="Device name" MaxLength="64"/>
+                <TextBox Grid.Column="1" x:Name="PortBox" Header="Port" MaxLength="5"/>
+            </Grid>
+            <TextBlock Text="Use the same port as LocalSend. The default is 53317."
+                       Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
+            <Border Height="1" Background="{StaticResource Line}" Margin="0,5"/>
+            <TextBlock Text="RECEIVING" Foreground="{StaticResource Lavender}" CharacterSpacing="140" FontSize="11" FontWeight="SemiBold"/>
+            <TextBlock Text="Download folder" Margin="0,0,0,-8"/>
+            <Grid ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBox x:Name="FolderBox" IsReadOnly="True" AutomationProperties.Name="Download folder"/>
+                <Button Grid.Column="1" Click="Browse" Content="Browse" Style="{StaticResource Action}"/>
+            </Grid>
+            <Grid ColumnSpacing="10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Spacing="4">
+                    <TextBlock Text="Require a PIN" FontWeight="SemiBold"/>
+                    <TextBlock Text="You still approve each transfer." FontSize="12" Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
+                </StackPanel>
+                <ToggleSwitch Grid.Column="1" x:Name="PinToggle" AutomationProperties.Name="Require a PIN" OnContent="" OffContent="" MinWidth="48" Toggled="PinToggled"/>
+            </Grid>
+            <PasswordBox x:Name="PinBox" Header="Six-digit PIN" MaxLength="6"/>
+            <TextBlock x:Name="ErrorText" Visibility="Collapsed" Foreground="{ThemeResource SystemFillColorCriticalBrush}" TextWrapping="Wrap"/>
+        </StackPanel>
+    </ScrollViewer>
+</ContentDialog>
