@@ -10,7 +10,7 @@ public partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
-        _window = new Window { Title = "ArchDrop" };
+        _window = new MainWindow();
         _window.Activate();
     }
 }
