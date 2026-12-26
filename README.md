@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/archdrop.png" width="88" alt="ArchDrop icon">
+  <img src="docs/archdrop.png" width="88" alt="archdrop icon">
 </p>
 
 <h1 align="center">ArchDrop</h1>
