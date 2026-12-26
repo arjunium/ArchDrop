@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
+using ArchDrop.Core.Transfers;
 
 namespace ArchDrop.Core.Discovery;
 
@@ -23,11 +24,12 @@ public sealed class DiscoveryService : IAsyncDisposable
     public event Action<IPAddress, Device>? Found;
     public event Action<string>? Error;
 
-    public DiscoveryService()
+    public DiscoveryService(Receiver receiver)
     {
         _local = Device.Desktop(_certificate.GetCertHashString(HashAlgorithmName.SHA256));
         _server = Registration.CreateServer(_local, _certificate,
             (ip, peer) => Found?.Invoke(ip, peer), IPAddress.Any);
+        receiver.Map(_server);
     }
 
     public async Task<string> StartAsync()

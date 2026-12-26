@@ -1,0 +1,200 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using ArchDrop.Core.Discovery;
+using ArchDrop.Core.Transfers;
+using Microsoft.AspNetCore.Builder;
+using Xunit;
+
+namespace ArchDrop.Core.Tests;
+
+public sealed class ReceiverTests : IAsyncLifetime
+{
+    private const string Api = "/api/localsend/v2/";
+    private readonly string _folder = Path.Combine(Path.GetTempPath(), "ArchDrop-tests-" + Guid.NewGuid());
+    private readonly Device _phone = new("Phone", "2.0", new string('A', 64), 53317, "https");
+    private readonly X509Certificate2 _cert;
+    private readonly HttpClient _client;
+    private readonly Receiver _receiver;
+    private readonly WebApplication _server;
+    private bool _accept = true;
+    private int _prompts;
+    private record Reply(string SessionId, Dictionary<string, string> Files)
+    {
+        public string Route(string id) => $"{Api}upload?sessionId={SessionId}&fileId={id}&token={Files[id]}";
+    }
+
+    public ReceiverTests()
+    {
+        using var key = RSA.Create(2048);
+        var request = new CertificateRequest("CN=Test", key, HashAlgorithmName.SHA256,
+            RSASignaturePadding.Pkcs1);
+        using var generated = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1),
+            DateTimeOffset.UtcNow.AddHours(1));
+        _cert = X509CertificateLoader.LoadPkcs12(generated.Export(X509ContentType.Pfx), null);
+        var fingerprint = _cert.GetCertHashString(HashAlgorithmName.SHA256);
+        _server = Registration.CreateServer(Device.Desktop(fingerprint) with { Port = 0 },
+            _cert, (_, _) => { }, IPAddress.Loopback);
+        _receiver = new Receiver(_folder, (_, _) =>
+        {
+            _prompts++;
+            return Task.FromResult(_accept);
+        });
+        _server.Use(async (context, next) =>
+        {
+            var actual = context.Connection.RemoteIpAddress;
+            try
+            {
+                if (context.Request.Headers.ContainsKey("Test-Other-Sender"))
+                    context.Connection.RemoteIpAddress = IPAddress.Parse("192.0.2.7");
+                await next();
+            }
+            finally { context.Connection.RemoteIpAddress = actual; }
+        });
+        _receiver.Map(_server);
+        _client = new HttpClient(new HttpClientHandler
+        {
+            ServerCertificateCustomValidationCallback = (_, cert, _, _) =>
+                cert?.GetCertHashString(HashAlgorithmName.SHA256) == fingerprint
+        });
+    }
+
+    public async Task InitializeAsync()
+    {
+        await _server.StartAsync();
+        _client.BaseAddress = new Uri(_server.Urls.Single());
+    }
+
+    public async Task DisposeAsync()
+    {
+        _receiver.Cancel();
+        _client.Dispose();
+        await _server.DisposeAsync();
+        _cert.Dispose();
+        if (Directory.Exists(_folder)) Directory.Delete(_folder, recursive: true);
+    }
+
+    private Task<HttpResponseMessage> Prepare(params IncomingFile[] files) =>
+        _client.PostAsJsonAsync(Api + "prepare-upload", new { info = _phone, files = files.ToDictionary(f => f.Id) });
+
+    private async Task<Reply> Accept(params IncomingFile[] files)
+    {
+        using var response = await Prepare(files);
+        response.EnsureSuccessStatusCode();
+        return (await response.Content.ReadFromJsonAsync<Reply>())!;
+    }
+
+    [Fact]
+    public async Task InvalidNamesAreRejectedBeforePrompting()
+    {
+        foreach (var name in new[] { @"..\bad", "../bad", @"C:\bad", "/root", @"\\host\share",
+            "file:stream", "CON.txt", "com¹.log", "lpt2 .txt", "NUL", "file.", "dir/file", "a\u202Etxt" })
+            Assert.Equal(HttpStatusCode.BadRequest, (await Prepare(new IncomingFile("a", name, 1))).StatusCode);
+        Assert.Equal(0, _prompts);
+        Assert.False(Directory.Exists(_folder));
+    }
+
+    [Fact]
+    public async Task RejectionAndCancellationSaveNothing()
+    {
+        var file = new IncomingFile("a", "photo.jpg", 3);
+        _accept = false;
+        Assert.Equal(HttpStatusCode.Forbidden, (await Prepare(file)).StatusCode);
+        _accept = true;
+        var reply = await Accept(file);
+        Assert.Equal(HttpStatusCode.Conflict, (await Prepare(file)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.PostAsync(Api + "cancel?sessionId=bad", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await _client.PostAsync(Api + "cancel?sessionId=" + reply.SessionId, null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.PostAsync(reply.Route("a"), new StringContent("abc"))).StatusCode);
+        Assert.False(Directory.Exists(_folder));
+    }
+
+    [Fact]
+    public async Task ParallelUploadsRequireTheirOwnTokensAndNeverOverwrite()
+    {
+        var data = RandomNumberGenerator.GetBytes(200000);
+        var hash = Convert.ToHexString(SHA256.HashData(data));
+        var reply = await Accept(new IncomingFile("a", "photo.jpg", data.Length, hash),
+            new IncomingFile("b", "photo.jpg", 0));
+        Assert.False(Directory.Exists(_folder));
+        var route = reply.Route("a");
+        foreach (var bad in new[] { route.Replace(reply.SessionId, "bad"), route.Replace(reply.Files["a"], reply.Files["b"]) })
+            Assert.Equal(HttpStatusCode.Forbidden, (await _client.PostAsync(bad, null)).StatusCode);
+        using var wrongSender = new HttpRequestMessage(HttpMethod.Post, route);
+        wrongSender.Headers.Add("Test-Other-Sender", "true");
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.SendAsync(wrongSender)).StatusCode);
+        Directory.CreateDirectory(_folder);
+        var original = Path.Combine(_folder, "photo.jpg");
+        await File.WriteAllTextAsync(original, "original");
+        var results = await Task.WhenAll(_client.PostAsync(route, new ByteArrayContent(data)),
+            _client.PostAsync(reply.Route("b"), new ByteArrayContent([])));
+        Assert.All(results, response => Assert.Equal(HttpStatusCode.OK, response.StatusCode));
+        Assert.Equal("original", await File.ReadAllTextAsync(original));
+        var saved = Directory.GetFiles(_folder, "photo (*).jpg").Select(File.ReadAllBytes).OrderBy(b => b.Length).ToArray();
+        Assert.Equal(2, saved.Length);
+        Assert.Empty(saved[0]);
+        Assert.Equal(data, saved[1]);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.PostAsync(route, null)).StatusCode);
+    }
+
+    [Fact]
+    public async Task ChunkedUploadCountsOnlyFileBytes()
+    {
+        var data = RandomNumberGenerator.GetBytes(540160);
+        var file = new IncomingFile("a", "screenshot.png", data.Length,
+            Convert.ToHexString(SHA256.HashData(data)));
+        var reply = await Accept(file);
+        using var request = new HttpRequestMessage(HttpMethod.Post, reply.Route("a"))
+        {
+            Version = HttpVersion.Version11,
+            Content = new StreamContent(new MemoryStream(data), 16384)
+        };
+        request.Headers.TransferEncodingChunked = true;
+        using var response = await _client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(data, await File.ReadAllBytesAsync(Path.Combine(_folder, file.FileName)));
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(4)]
+    public async Task ChunkedUploadRejectsWrongPayloadLength(int length)
+    {
+        var reply = await Accept(new IncomingFile("a", "size.bin", 3));
+        using var request = new HttpRequestMessage(HttpMethod.Post, reply.Route("a"))
+        {
+            Content = new ByteArrayContent(new byte[length])
+        };
+        request.Headers.TransferEncodingChunked = true;
+        using var response = await _client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Empty(Directory.GetFiles(_folder));
+    }
+
+    [Fact]
+    public async Task CorruptAndIncompleteUploadsLeaveNoFiles()
+    {
+        var file = new IncomingFile("a", "bad.bin", 3, new string('0', 64));
+        var reply = await Accept(file);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity,
+            (await _client.PostAsync(reply.Route("a"), new StringContent("abc"))).StatusCode);
+        reply = await Accept(file);
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await _client.PostAsync(reply.Route("a"), new StringContent("ab"))).StatusCode);
+        Assert.Empty(Directory.GetFiles(_folder));
+    }
+
+    [Fact]
+    public async Task LocalCancellationDuringStreamingDiscardsPartialFile()
+    {
+        var reply = await Accept(new IncomingFile("a", "large.bin", 400000));
+        _receiver.Progress += status =>
+        {
+            if (status.Active && status.Bytes > 0) _receiver.Cancel();
+        };
+        using var response = await _client.PostAsync(reply.Route("a"), new ByteArrayContent(new byte[400000]));
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Empty(Directory.GetFiles(_folder));
+    }
+}

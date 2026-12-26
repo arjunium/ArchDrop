@@ -8,6 +8,7 @@
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
         <Grid ColumnSpacing="16">
             <Grid.ColumnDefinitions>
@@ -58,5 +59,20 @@
                 </StackPanel>
             </Grid>
         </Border>
+        <Grid Grid.Row="3" ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel Spacing="6" VerticalAlignment="Center">
+                <TextBlock Text="{x:Bind Model.TransferMessage, Mode=OneWay}" TextWrapping="Wrap"/>
+                <ProgressBar Value="{x:Bind Model.Percent, Mode=OneWay}"
+                             Visibility="{x:Bind Model.Transferring, Mode=OneWay}"/>
+            </StackPanel>
+            <Button Grid.Column="1" Content="Cancel" Click="CancelTransfer"
+                    Visibility="{x:Bind Model.Transferring, Mode=OneWay}"/>
+            <Button Grid.Column="1" Content="Open folder" Click="OpenFolder"
+                    Visibility="{x:Bind Model.ShowFolder, Mode=OneWay}"/>
+        </Grid>
     </Grid>
 </Window>
