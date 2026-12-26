@@ -2,7 +2,7 @@
   <img src="docs/archdrop.png" width="88" alt="archdrop icon">
 </p>
 
-<h1 align="center">ArchDrop</h1>
+<h1 align="center">archdrop</h1>
 
 <p align="center">
   Share files and text between Windows and nearby LocalSend devices.<br>
