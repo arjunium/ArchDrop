@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/ArchDrop.App/ArchDrop.App.csproj" />
+    <Project Path="src/ArchDrop.Core/ArchDrop.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/ArchDrop.Core.Tests/ArchDrop.Core.Tests.csproj" />
+  </Folder>
+</Solution>
