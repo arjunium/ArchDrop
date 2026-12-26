@@ -39,6 +39,7 @@ data class Nearby(val ip: String, val peer: Peer, val seen: Long = SystemClock.e
 data class DiscoveryState(
     val status: String = "Connecting to Wi-Fi…",
     val peers: List<Nearby> = emptyList(),
+    val local: Peer? = null,
 )
 
 private data class WifiLink(val network: Network, val address: Inet4Address)
@@ -122,7 +123,7 @@ class Discovery(private val context: Context, private val receiver: Receiver) {
                 socket.soTimeout = 500
                 val group = InetSocketAddress("224.0.0.167", PORT)
                 socket.joinGroup(group, adapter)
-                state.value = DiscoveryState("$ip:$port")
+                state.value = DiscoveryState("$ip:$port", local = local)
                 listen(socket, group, local, registration)
             }
         } finally {

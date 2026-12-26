@@ -6,7 +6,8 @@ import kotlinx.coroutines.flow.*
 
 class ArchDrop : Application() {
     val visible = MutableStateFlow(false)
-    val receiver = Receiver { visible.value }
+    val outgoing by lazy { Outgoing(this) }
+    val receiver = Receiver { visible.value && outgoing.progress.value == null }
     val discovery by lazy { Discovery(this, receiver) }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -14,7 +15,9 @@ class ArchDrop : Application() {
         super.onCreate()
         scope.launch {
             // Keep the same HTTPS listener through rotation, the folder picker and active uploads.
-            combine(visible, receiver.transfer) { shown, transfer -> shown || transfer != null }
+            combine(visible, receiver.transfer, outgoing.progress) { shown, transfer, send ->
+                shown || transfer != null || send != null
+            }
                 .distinctUntilChanged()
                 .transformLatest { running ->
                     if (!running) delay(1500) // Let the final HTTP response flush.

@@ -46,11 +46,17 @@ class MainActivity : ComponentActivity() {
         allowed.value = canDiscover()
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        (application as ArchDrop).outgoing.shared(intent)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val app = application as ArchDrop
         val discovery = app.discovery
+        if (savedInstanceState == null) app.outgoing.shared(intent)
         allowed.value = canDiscover()
         if (!allowed.value && savedInstanceState == null && Build.VERSION.SDK_INT >= 37) {
             request.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
@@ -68,16 +74,18 @@ class MainActivity : ComponentActivity() {
             val enabled by allowed.collectAsState()
             val state by discovery.state.collectAsState()
             val transfer by app.receiver.transfer.collectAsState()
+            val sending by app.outgoing.progress.collectAsState()
             val message by app.receiver.message.collectAsState()
             val colors = if (isSystemInDarkTheme()) darkColorScheme(primary = Color(0xff78f2ca))
                 else lightColorScheme(primary = Color(0xff174f51))
             MaterialTheme(colorScheme = colors) {
                 Surface(Modifier.fillMaxSize()) {
-                    DiscoveryScreen(enabled, state, message, transfer == null) {
+                    DiscoveryScreen(enabled, state, message, transfer == null && sending == null, app.outgoing) {
                         if (enabled) discovery.refresh()
                         else startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$packageName".toUri()))
                     }
                     transfer?.let { key(it.id) { ReceiveDialog(it, app.receiver) } }
+                    sending?.let { SendDialog(it) { app.outgoing.task?.sender?.cancel() } }
                 }
             }
         }
@@ -85,7 +93,41 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun DiscoveryScreen(enabled: Boolean, state: DiscoveryState, message: String?, idle: Boolean, action: () -> Unit) {
+private fun DiscoveryScreen(
+    enabled: Boolean, state: DiscoveryState, message: String?, idle: Boolean, outgoing: Outgoing, action: () -> Unit,
+) {
+    val files by outgoing.files.collectAsState()
+    val loading by outgoing.loading.collectAsState()
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
+        if (it.isNotEmpty()) outgoing.select(it)
+    }
+    var target by remember(files) { mutableStateOf<Nearby?>(null) }
+    val context = LocalContext.current
+    target?.let { device ->
+        AlertDialog(
+            onDismissRequest = { target = null },
+            title = { Text("Send to ${device.peer.alias}?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(device.ip)
+                    LazyColumn(Modifier.heightIn(max = 240.dp)) {
+                        items(files) { file ->
+                            Text(file.preview ?: file.name)
+                            Text(Formatter.formatFileSize(context, file.size), style = MaterialTheme.typography.bodySmall)
+                            Spacer(Modifier.height(8.dp))
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(enabled = idle && enabled, onClick = {
+                    target = null
+                    outgoing.start(device, files)
+                }) { Text("Send") }
+            },
+            dismissButton = { TextButton(onClick = { target = null }) { Text("Cancel") } },
+        )
+    }
     LazyColumn(
         modifier = Modifier.safeDrawingPadding(),
         contentPadding = PaddingValues(24.dp),
@@ -107,6 +149,26 @@ private fun DiscoveryScreen(enabled: Boolean, state: DiscoveryState, message: St
             Text(message, color = MaterialTheme.colorScheme.primary)
         }
         item {
+            if (files.isNotEmpty()) {
+                val summary = when {
+                    files.size > 1 -> "${files.size} files selected"
+                    files.first().preview != null -> "Shared text"
+                    else -> files.first().name
+                }
+                Text(summary, style = MaterialTheme.typography.titleMedium, maxLines = 2)
+                Text("Choose a device below to review and send.")
+            }
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Button(
+                    onClick = { picker.launch(arrayOf("*/*")) },
+                    enabled = idle && !loading, modifier = Modifier.weight(1f),
+                ) { Text(if (loading) "Reading selection…" else if (files.isEmpty()) "Choose files" else "Change selection") }
+                if (files.isNotEmpty() || loading) {
+                    TextButton(enabled = idle, onClick = outgoing::clear) { Text("Clear") }
+                }
+            }
+        }
+        item {
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 Text("Nearby devices", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                 TextButton(onClick = action, enabled = idle) { Text(if (enabled) "Refresh" else "Settings") }
@@ -117,13 +179,37 @@ private fun DiscoveryScreen(enabled: Boolean, state: DiscoveryState, message: St
         }
         if (enabled) items(state.peers, key = { it.peer.fingerprint }) { device ->
             Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(20.dp)) {
+                Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
                     Text(device.peer.alias, style = MaterialTheme.typography.titleMedium)
                     Text(device.ip, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    if (files.isNotEmpty()) {
+                        FilledTonalButton(enabled = idle, onClick = { target = device }) { Text("Send") }
+                    }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun SendDialog(progress: SendProgress, cancel: () -> Unit) {
+    val context = LocalContext.current
+    AlertDialog(
+        onDismissRequest = {},
+        title = { Text("Send") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(progress.label)
+                if (progress.total > 0) {
+                    LinearProgressIndicator(progress = { progress.sent.toFloat() / progress.total }, modifier = Modifier.fillMaxWidth())
+                    Text("${Formatter.formatFileSize(context, progress.sent)} of ${Formatter.formatFileSize(context, progress.total)}")
+                } else LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+        },
+        confirmButton = { TextButton(onClick = cancel) { Text("Cancel") } },
+    )
 }
 
 @Composable

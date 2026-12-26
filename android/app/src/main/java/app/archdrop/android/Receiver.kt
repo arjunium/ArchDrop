@@ -17,8 +17,8 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.util.UUID
 
-private const val MAX_METADATA = 2 * 1024 * 1024
-private const val API = "/api/localsend/v2"
+internal const val MAX_METADATA = 2 * 1024 * 1024
+internal const val API = "/api/localsend/v2"
 
 data class Transfer(
     val id: String,
