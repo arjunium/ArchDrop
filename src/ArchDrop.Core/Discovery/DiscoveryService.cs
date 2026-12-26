@@ -23,10 +23,12 @@ public sealed class DiscoveryService : IAsyncDisposable
 
     public event Action<IPAddress, Device>? Found;
     public event Action<string>? Error;
+    public Sender Sender { get; }
 
     public DiscoveryService(Receiver receiver)
     {
         _local = Device.Desktop(_certificate.GetCertHashString(HashAlgorithmName.SHA256));
+        Sender = new Sender(_certificate);
         _server = Registration.CreateServer(_local, _certificate,
             (ip, peer) => Found?.Invoke(ip, peer), IPAddress.Any);
         receiver.Map(_server);
@@ -99,7 +101,7 @@ public sealed class DiscoveryService : IAsyncDisposable
                 var address = packet.RemoteEndPoint.Address;
                 Found?.Invoke(address, peer);
                 if (peer.Announce == true &&
-                    !await Registration.ReplyAsync(_local, address, peer, token).ConfigureAwait(false))
+                    !await Registration.ReplyAsync(_certificate, address, peer, token).ConfigureAwait(false))
                     Send(false);
             }
         }

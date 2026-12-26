@@ -5,6 +5,8 @@ using System.Security.Cryptography.X509Certificates;
 using ArchDrop.Core.Discovery;
 using ArchDrop.Core.Transfers;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Server.Kestrel.Https;
 using Xunit;
 
 namespace ArchDrop.Core.Tests;
@@ -27,12 +29,7 @@ public sealed class ReceiverTests : IAsyncLifetime
 
     public ReceiverTests()
     {
-        using var key = RSA.Create(2048);
-        var request = new CertificateRequest("CN=Test", key, HashAlgorithmName.SHA256,
-            RSASignaturePadding.Pkcs1);
-        using var generated = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1),
-            DateTimeOffset.UtcNow.AddHours(1));
-        _cert = X509CertificateLoader.LoadPkcs12(generated.Export(X509ContentType.Pfx), null);
+        _cert = DiscoveryTests.TestIdentity();
         var fingerprint = _cert.GetCertHashString(HashAlgorithmName.SHA256);
         _server = Registration.CreateServer(Device.Desktop(fingerprint) with { Port = 0 },
             _cert, (_, _) => { }, IPAddress.Loopback);
@@ -83,6 +80,99 @@ public sealed class ReceiverTests : IAsyncLifetime
         using var response = await Prepare(files);
         response.EnsureSuccessStatusCode();
         return (await response.Content.ReadFromJsonAsync<Reply>())!;
+    }
+
+    private Device Target => Device.Desktop(_cert.GetCertHashString(HashAlgorithmName.SHA256))
+        with { Port = _client.BaseAddress!.Port };
+
+    private sealed class InlineProgress(Action<TransferStatus> notify) : IProgress<TransferStatus>
+    {
+        public void Report(TransferStatus value) => notify(value);
+    }
+
+    [Fact]
+    public async Task SenderStreamsSelectedFilesOverPinnedHttps()
+    {
+        var source = Directory.CreateDirectory(Path.Combine(_folder, "source"));
+        var photo = Path.Combine(source.FullName, "test photo.jpg");
+        var empty = Path.Combine(source.FullName, "empty.txt");
+        var data = RandomNumberGenerator.GetBytes(540160);
+        await File.WriteAllBytesAsync(photo, data);
+        await File.WriteAllBytesAsync(empty, []);
+        var updates = new List<TransferStatus>();
+        using var identity = DiscoveryTests.TestIdentity();
+        var count = await new Sender(identity).SendAsync(IPAddress.Loopback, Target, [photo, empty],
+            new InlineProgress(updates.Add), CancellationToken.None);
+        Assert.Equal(2, count);
+        Assert.Equal(1, _prompts);
+        Assert.Equal(data, await File.ReadAllBytesAsync(Path.Combine(_folder, "test photo.jpg")));
+        Assert.Empty(await File.ReadAllBytesAsync(Path.Combine(_folder, "empty.txt")));
+        Assert.Contains(updates, status => status.Bytes == data.Length && status.Total == data.Length);
+    }
+
+    [Fact]
+    public async Task SenderStopsOnWrongCertificateOrRejectedOffer()
+    {
+        var path = Path.Combine(Directory.CreateDirectory(_folder).FullName, "test.txt");
+        await File.WriteAllTextAsync(path, "private");
+        using var identity = DiscoveryTests.TestIdentity();
+        var sender = new Sender(identity);
+        var progress = new Progress<TransferStatus>();
+        var wrong = Target with { Fingerprint = new string('C', 64) };
+        await Assert.ThrowsAsync<HttpRequestException>(() => sender.SendAsync(IPAddress.Loopback,
+            wrong, [path], progress, CancellationToken.None));
+        Assert.Equal(0, _prompts);
+        _accept = false;
+        var rejection = await Assert.ThrowsAsync<HttpRequestException>(() => sender.SendAsync(
+            IPAddress.Loopback, Target, [path], progress, CancellationToken.None));
+        Assert.Equal(HttpStatusCode.Forbidden, rejection.StatusCode);
+        Assert.Single(Directory.GetFiles(_folder));
+    }
+
+    [Fact]
+    public async Task SenderCancellationReleasesApprovedSession()
+    {
+        var path = Path.Combine(Directory.CreateDirectory(_folder).FullName, "test.txt");
+        await File.WriteAllTextAsync(path, "test");
+        using var cancel = new CancellationTokenSource();
+        var progress = new InlineProgress(status =>
+        {
+            if (status.Total > 0) cancel.Cancel();
+        });
+        using var identity = DiscoveryTests.TestIdentity();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => new Sender(identity).SendAsync(
+            IPAddress.Loopback, Target, [path], progress, cancel.Token));
+        Assert.Single(Directory.GetFiles(_folder));
+        await Accept(new IncomingFile("a", "another.txt", 1));
+    }
+
+    [Fact]
+    public async Task RegistrationAndUploadsPresentTheAnnouncedClientCertificate()
+    {
+        using var identity = DiscoveryTests.TestIdentity();
+        var expected = identity.GetCertHashString(HashAlgorithmName.SHA256);
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0, endpoint =>
+            endpoint.UseHttps(https =>
+            {
+                https.ServerCertificate = _cert;
+                https.ClientCertificateMode = ClientCertificateMode.RequireCertificate;
+                https.ClientCertificateValidation = (cert, _, _) =>
+                    cert.GetCertHashString(HashAlgorithmName.SHA256) == expected;
+            })));
+        await using var phone = builder.Build();
+        phone.MapPost(Api + "register", (Device device) => device.Fingerprint == expected
+            ? Microsoft.AspNetCore.Http.Results.Ok() : Microsoft.AspNetCore.Http.Results.BadRequest());
+        _receiver.Map(phone);
+        await phone.StartAsync();
+        var target = Target with { Port = new Uri(phone.Urls.Single()).Port, Announce = true };
+        Assert.True(await Registration.ReplyAsync(identity, IPAddress.Loopback, target, CancellationToken.None));
+        var path = Path.Combine(Directory.CreateDirectory(_folder).FullName, "client.txt");
+        await File.WriteAllTextAsync(path, "test");
+        Assert.Equal(1, await new Sender(identity).SendAsync(IPAddress.Loopback, target, [path],
+            new Progress<TransferStatus>(), CancellationToken.None));
+        Assert.Equal("test", await File.ReadAllTextAsync(Path.Combine(_folder, "client (1).txt")));
+        await phone.StopAsync();
     }
 
     [Fact]

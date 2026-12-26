@@ -37,23 +37,37 @@ public static class Registration
         return app;
     }
 
-    public static async Task<bool> ReplyAsync(Device local, IPAddress address, Device peer,
-        CancellationToken token)
+    internal static HttpClient CreateClient(IPAddress address, Device peer, TimeSpan timeout,
+        X509Certificate2 identity)
     {
-        if (!peer.IsPeer(local.Fingerprint) || peer.Announce != true) return false;
-        using var handler = new HttpClientHandler
+        var handler = new HttpClientHandler
         {
             UseProxy = false,
+            UseCookies = false,
             AllowAutoRedirect = false,
             ServerCertificateCustomValidationCallback = (_, cert, _, _) =>
                 cert != null && peer.Fingerprint.Equals(cert.GetCertHashString(HashAlgorithmName.SHA256),
                     StringComparison.OrdinalIgnoreCase)
         };
-        using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(3) };
+        // LocalSend requests the same client certificate we announce and serve.
+        handler.ClientCertificates.Add(identity);
+        return new HttpClient(handler)
+        {
+            BaseAddress = new UriBuilder("https", address.ToString(), peer.Port).Uri,
+            Timeout = timeout,
+            MaxResponseContentBufferSize = 2 * 1024 * 1024
+        };
+    }
+
+    public static async Task<bool> ReplyAsync(X509Certificate2 identity, IPAddress address, Device peer,
+        CancellationToken token)
+    {
+        var local = Device.Desktop(identity.GetCertHashString(HashAlgorithmName.SHA256));
+        if (!peer.IsPeer(local.Fingerprint) || peer.Announce != true) return false;
+        using var client = CreateClient(address, peer, TimeSpan.FromSeconds(3), identity);
         try
         {
-            using var response = await client.PostAsJsonAsync(
-                $"https://{address}:{peer.Port}{Route}", local, token);
+            using var response = await client.PostAsJsonAsync(Route, local, token);
             return response.IsSuccessStatusCode;
         }
         catch (HttpRequestException) { return false; }

@@ -4,6 +4,9 @@ using Microsoft.UI.Xaml.Controls;
 using ArchDrop.Core.Transfers;
 using System.Runtime.InteropServices;
 using System.Diagnostics;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Storage;
+using Windows.Storage.Pickers;
 
 namespace ArchDrop.App;
 
@@ -11,16 +14,18 @@ public sealed partial class MainWindow : Window
 {
     private DiscoveryService? _service;
     private Receiver? _receiver;
+    private CancellationTokenSource? _send;
     private string _folder = "";
     public DiscoveryViewModel Model { get; } = new();
 
     public MainWindow()
     {
         InitializeComponent();
-        AppWindow.Resize(new Windows.Graphics.SizeInt32(760, 560));
+        AppWindow.Resize(new Windows.Graphics.SizeInt32(840, 700));
         ((FrameworkElement)Content).Loaded += Start;
         Closed += async (_, _) =>
         {
+            _send?.Cancel();
             _receiver?.Cancel();
             if (_service != null) await _service.DisposeAsync();
         };
@@ -38,7 +43,7 @@ public sealed partial class MainWindow : Window
             _receiver = new Receiver(_folder, (offer, token) => ConfirmAsync(queue, offer, token));
             _receiver.Progress += status => queue.TryEnqueue(() => Model.UpdateTransfer(status, _folder));
             _service = new DiscoveryService(_receiver);
-            _service.Found += (ip, peer) => queue.TryEnqueue(() => Model.Show(peer.Alias, ip.ToString()));
+            _service.Found += (ip, peer) => queue.TryEnqueue(() => Model.Show(peer, ip));
             _service.Error += message => queue.TryEnqueue(() => Model.Status = message);
             var addresses = await _service.StartAsync();
             Model.Status = $"Discoverable as ArchDrop  ·  {addresses}";
@@ -91,6 +96,90 @@ public sealed partial class MainWindow : Window
     }
 
     private void CancelTransfer(object sender, RoutedEventArgs args) => _receiver?.Cancel();
+
+    private async void ChooseFiles(object sender, RoutedEventArgs args)
+    {
+        try
+        {
+            var picker = new FileOpenPicker();
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
+            picker.FileTypeFilter.Add("*");
+            var files = await picker.PickMultipleFilesAsync();
+            if (files.Count > 0) SelectFiles(files);
+        }
+        catch (Exception ex) { Model.SendMessage = $"Could not select files: {ex.Message}"; }
+    }
+
+    private void FilesOver(object sender, DragEventArgs args)
+    {
+        if (!Model.Sending && args.DataView.Contains(StandardDataFormats.StorageItems))
+            args.AcceptedOperation = DataPackageOperation.Copy;
+    }
+
+    private async void FilesDropped(object sender, DragEventArgs args)
+    {
+        if (Model.Sending || !args.DataView.Contains(StandardDataFormats.StorageItems)) return;
+        var deferral = args.GetDeferral();
+        try { SelectFiles(await args.DataView.GetStorageItemsAsync()); }
+        catch (Exception ex) { Model.SendMessage = $"Could not read dropped files: {ex.Message}"; }
+        finally { deferral.Complete(); }
+    }
+
+    private void SelectFiles(IReadOnlyList<IStorageItem> items)
+    {
+        if (Model.Sending) return;
+        if (items.Count is < 1 or > 1000 || items.Any(item => item is not StorageFile || string.IsNullOrEmpty(item.Path)))
+        {
+            Model.Paths = [];
+            Model.SendMessage = "Choose up to 1,000 individual files. Folders are not supported.";
+            return;
+        }
+        Model.Paths = items.Select(item => item.Path).ToArray();
+        Model.SendMessage = "Click Send beside the receiving device.";
+    }
+
+    private void ClearSelection(object sender, RoutedEventArgs args)
+    {
+        Model.Paths = [];
+        Model.SendMessage = "Select files, then send them to a nearby device.";
+    }
+
+    private async void SendFiles(object sender, RoutedEventArgs args)
+    {
+        if (_service == null || !Model.CanSend || sender is not Button { DataContext: NearbyDevice target }) return;
+        using var cancel = new CancellationTokenSource();
+        _send = cancel;
+        Model.Sending = true;
+        Model.SendPercent = 0;
+        var progress = new Progress<TransferStatus>(status =>
+        {
+            if (_send == cancel) Model.UpdateSend(status);
+        });
+        try
+        {
+            var paths = Model.Paths;
+            var count = await _service.Sender.SendAsync(target.Ip, target.Peer, paths, progress, cancel.Token);
+            Model.SendMessage = count == 0 ? "The receiver requested no files."
+                : $"Sent {count} of {paths.Length} to {target.Alias}.";
+            if (count == paths.Length) Model.Paths = [];
+        }
+        catch (OperationCanceledException)
+        {
+            Model.SendMessage = cancel.IsCancellationRequested ? "Send cancelled." : "The receiver timed out.";
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode == null)
+        {
+            Model.SendMessage = "Connection failed. Refresh and verify the receiving device before trying again.";
+        }
+        catch (Exception ex) { Model.SendMessage = $"Send failed: {ex.Message}"; }
+        finally
+        {
+            _send = null;
+            Model.Sending = false;
+        }
+    }
+
+    private void CancelSend(object sender, RoutedEventArgs args) => _send?.Cancel();
 
     private void OpenFolder(object sender, RoutedEventArgs args)
     {
